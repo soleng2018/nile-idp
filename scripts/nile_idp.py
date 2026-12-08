@@ -755,14 +755,18 @@ def verify_scim(api, cfg, check):
     log(f"         objects linked in Nile: {len(synced_users)} users, {len(synced_groups)} groups")
     if prov["dry_run"]:
         log("         dry_run is on: authentik computed the sync but wrote nothing to Nile")
-    scim_sync_report(api, prov)
+    failed = scim_sync_report(api, prov)
+    if not prov["dry_run"]:
+        check(not failed, f"last sync wrote to Nile without errors ({failed} failed)")
 
 
 def scim_sync_report(api, prov):
-    """Print what the most recent sync run did (or would do, in dry run), from authentik's task logs."""
+    """Print what the most recent sync run did (or would do, in dry run), from authentik's task logs.
+
+    Returns how many warnings/errors that run logged (e.g. objects Nile refused)."""
     sched = api.list("tasks/schedules/", rel_obj_id=str(prov["pk"]), rel_obj_content_type__model="scimprovider")
     if not sched:
-        return
+        return 0
     tasks = api.get(f"tasks/tasks/?ordering=-mtime&page_size=20&rel_obj_id={sched[0]['id']}")["results"]
     # A full sync is one scim_sync task plus the scim_sync_objects pages it queues. The parent
     # finishes last, so newest-first it comes first; stop at the previous run's parent.
@@ -772,6 +776,7 @@ def scim_sync_report(api, prov):
             break
         run.append(t)
     log(f"         last sync run ({len(run)} task(s), full sync schedule: {sched[0].get('crontab')}):")
+    failed = 0
     for t in reversed(run):
         for m in api.get(f"tasks/tasks/{t['message_id']}/").get("logs", []):
             a = m.get("attributes", {})
@@ -782,7 +787,9 @@ def scim_sync_report(api, prov):
                 n = len(body.get("members", [])) if "members" in body else None
                 log(f"           would send  {a.get('url', '').rsplit('/', 1)[-1]:<6} {what}" + (f" ({n} members)" if n is not None else ""))
             elif m.get("log_level") in ("warning", "error"):
+                failed += 1
                 log(f"           {m['log_level'].upper():<11} {m['event']} {json.dumps(a)[:300]}")
+    return failed
 
 
 def main():
